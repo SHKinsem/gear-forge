@@ -4,6 +4,13 @@ Browser-side gear modeler. Generates spur / helical / rack / internal-ring gears
 and exports **true B-rep STEP** — no backend. Live 3D preview via three.js;
 CAD kernel is OpenCASCADE compiled to WASM ([replicad](https://replicad.xyz)).
 
+**单件 (single)** mode models one gear with an engineering-metrics panel (端面模数,
+基圆/齿顶圆/齿根圆, 齿顶厚, 不根切最少齿数, and — given a mate z₂ — contact ratio
+ε_α/ε_γ and root sliding ratios). **齿轮副 (pair)** mode designs two external
+spur/helical gears and shows them **meshing in animated transmission** (center
+distance, ratio, opposite-hand helicals), exporting the pinion and wheel as two
+STEP files.
+
 ## Dev
 ```bash
 npm install

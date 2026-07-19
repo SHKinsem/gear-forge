@@ -73,6 +73,89 @@ export function solveParams(
   }
 }
 
+// ---- Engineering metrics ---------------------------------------------------
+
+export interface GearMetrics {
+  mt: number; // 端面模数
+  alphaTdeg: number; // 端面压力角 (°)
+  db: number; // 基圆直径
+  da: number; // 齿顶圆直径
+  df: number; // 齿根圆直径
+  sa: number; // 端面齿顶厚
+  pointed: boolean; // 齿顶变尖 (sa<=0)
+  saThin: boolean; // 齿顶偏薄 (sa < 0.25 mn)
+  zMin: number; // 不根切最少齿数
+  undercut: boolean; // z < zMin
+  epsBeta: number; // 纵向重合度 (斜齿; 直齿=0)
+  epsAlpha?: number; // 端面重合度 (需配对 z2)
+  epsGamma?: number; // 总重合度 = εα + εβ
+  slide1?: number; // 本齿轮齿根最大滑动率
+  slide2?: number; // 配对齿轮齿根最大滑动率
+  a?: number; // 中心距 (需配对 z2)
+}
+
+/** External-pair layout for meshing display: center distance, gear-2 mesh phase,
+ *  and the ω2/ω1 speed ratio. Assumes standard install (x=0), so a tooth space of
+ *  gear 2 exactly receives a tooth of gear 1 on the line of centers. */
+export function pairLayout(p: GearParams, z2: number) {
+  const d1 = derive(p).d;
+  const d2 = derive({ ...p, z: z2, x: 0 }).d;
+  const a = (d1 + d2) / 2; // 中心距 (external, standard)
+  const tau2 = (2 * Math.PI) / z2;
+  // gear 1 tooth 0 is centred at angle 0 (facing +x toward gear 2). Rotate gear 2 so
+  // one of its tooth *spaces* is centred at angle π (facing gear 1 back along the line).
+  const k = Math.round(Math.PI / tau2 - 0.5);
+  const phase2 = Math.PI - (k + 0.5) * tau2;
+  return { a, tau2, phase2, speedRatio: p.z / z2 }; // ω2 = −ω1 · z1/z2 (opposite sense)
+}
+
+/** Engineering metrics for an external spur/helical gear.
+ *  Contact ratio & specific sliding need a mate; pass z2 (assumes standard
+ *  installation α_w = α_t and a standard mate, x₂ = 0). */
+export function gearMetrics(p: GearParams, z2?: number): GearMetrics {
+  const { mt, alphaT, d, db, da, df } = derive(p);
+  const alphaA = Math.acos(Math.min(1, db / da)); // tip pressure angle
+  const s = pitchToothThickness(p);
+  const sa = da * (s / d + inv(alphaT) - inv(alphaA)); // 端面齿顶厚
+  const zMin = (2 * (p.haStar - p.x)) / Math.sin(alphaT) ** 2; // 不根切
+  const epsBeta = p.beta === 0 ? 0 : (p.b * Math.abs(Math.sin(p.beta))) / (Math.PI * p.mn);
+
+  const m: GearMetrics = {
+    mt,
+    alphaTdeg: (alphaT * 180) / Math.PI,
+    db,
+    da,
+    df,
+    sa,
+    pointed: sa <= 0,
+    saThin: sa < 0.25 * p.mn,
+    zMin,
+    undercut: p.z < zMin,
+    epsBeta,
+  };
+
+  if (z2 && z2 >= 1) {
+    // ponytail: standard install (α_w = α_t) + standard mate (x₂=0). Exact when x=0.
+    const mate = derive({ ...p, z: Math.round(z2), x: 0 });
+    const alphaW = alphaT;
+    const alphaA2 = Math.acos(Math.min(1, mate.db / mate.da));
+    m.epsAlpha =
+      (p.z * (Math.tan(alphaA) - Math.tan(alphaW)) +
+        Math.round(z2) * (Math.tan(alphaA2) - Math.tan(alphaW))) /
+      (2 * Math.PI);
+    m.epsGamma = m.epsAlpha + epsBeta;
+    // Specific sliding maxima at each gear's root (ρ = curvature radius on line of action).
+    const L = ((d + mate.d) / 2) * Math.sin(alphaW); // theoretical line-of-action length
+    const rhoA1 = Math.sqrt((da / 2) ** 2 - (db / 2) ** 2); // this gear, tip
+    const rhoA2 = Math.sqrt((mate.da / 2) ** 2 - (mate.db / 2) ** 2); // mate, tip
+    const i = Math.round(z2) / p.z; // ω1/ω2
+    m.slide1 = Math.abs(1 - rhoA2 / (i * (L - rhoA2))); // this gear root (B2)
+    m.slide2 = Math.abs(1 - (i * rhoA1) / (L - rhoA1)); // mate gear root (B1)
+    m.a = (d + mate.d) / 2; // 中心距
+  }
+  return m;
+}
+
 // ---- Involute tooth contour ------------------------------------------------
 
 interface ContourOpts {

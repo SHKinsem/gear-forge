@@ -5,6 +5,8 @@ import {
   pitchToothThickness,
   profile2D,
   rackProfile,
+  gearMetrics,
+  pairLayout,
   type GearParams,
 } from "./gear-math";
 
@@ -118,5 +120,55 @@ describe("contours are closed & non-degenerate", () => {
     expect(pts[0][1]).toBeLessThan(0); // back corner below pitch line
     expect(pts[pts.length - 1][1]).toBeLessThan(0);
     noDupes(pts);
+  });
+});
+
+describe("engineering metrics", () => {
+  it("z=20, mn=2, 20deg: db/da/df match, tip not pointed, no undercut", () => {
+    const m = gearMetrics(base);
+    expect(m.db).toBeCloseTo(40 * Math.cos((20 * Math.PI) / 180), 6); // d=40
+    expect(m.da).toBeCloseTo(44, 6); // 40 + 2*mn
+    expect(m.df).toBeCloseTo(35, 6); // 40 - 2*mn*1.25
+    expect(m.sa).toBeGreaterThan(0);
+    expect(m.pointed).toBe(false);
+    expect(m.undercut).toBe(false); // 20 > zmin(~17)
+  });
+
+  it("identical pair (z2=z): contact ratio in (1,2), sliding symmetric", () => {
+    const m = gearMetrics(base, 20);
+    expect(m.epsAlpha!).toBeGreaterThan(1); // must be >1 to run continuously
+    expect(m.epsAlpha!).toBeLessThan(2);
+    expect(m.slide1!).toBeCloseTo(m.slide2!, 6); // symmetry for identical gears
+    expect(m.slide1!).toBeGreaterThan(0);
+  });
+
+  it("helical adds axial (纵向) contact ratio; spur has none", () => {
+    expect(gearMetrics(base).epsBeta).toBe(0);
+    const hel = gearMetrics({ ...base, type: "helical", beta: (18 * Math.PI) / 180 });
+    expect(hel.epsBeta).toBeGreaterThan(0);
+  });
+
+  it("flags undercut for a low tooth count", () => {
+    expect(gearMetrics({ ...base, z: 10 }).undercut).toBe(true); // 10 < ~17
+  });
+});
+
+describe("pair layout", () => {
+  it("center distance = (d1+d2)/2; z=20 mn=2 pair -> a=40", () => {
+    expect(pairLayout(base, 20).a).toBeCloseTo(40, 9);
+    expect(pairLayout(base, 40).a).toBeCloseTo(60, 9); // (40+80)/2
+  });
+
+  it("speed ratio = z1/z2", () => {
+    expect(pairLayout(base, 40).speedRatio).toBeCloseTo(20 / 40, 9);
+  });
+
+  it("phase puts a gear-2 tooth SPACE on the line of centers (angle pi)", () => {
+    for (const z2 of [17, 20, 31, 40]) {
+      const { tau2, phase2 } = pairLayout(base, z2);
+      // some space center (k+0.5)*tau2 + phase2 must equal pi (mod 2pi)
+      const off = ((Math.PI - phase2) / tau2 - 0.5) % 1;
+      expect(Math.min(Math.abs(off), 1 - Math.abs(off))).toBeCloseTo(0, 9);
+    }
   });
 });

@@ -1,19 +1,24 @@
 // Pure gear geometry & math. Zero dependencies — never imports replicad/three.
 // Everything here is unit-testable; the worker turns these 2D contours into 3D solids.
 
-export type GearType = "spur" | "helical" | "rack" | "internal";
+export type GearType = "spur" | "helical" | "rack" | "internal" | "worm" | "wormwheel";
 
 export interface GearParams {
   type: GearType;
-  mn: number; // normal module
-  z: number; // number of teeth
+  mn: number; // normal module (= axial module mx for worm pairs)
+  z: number; // teeth; for worm = number of starts z1, for wormwheel = wheel teeth z2
   alphaN: number; // normal pressure angle (radians)
   beta: number; // helix angle (radians); 0 for spur
   x: number; // profile shift coefficient
-  b: number; // face width
+  b: number; // face width (= worm length L for worms)
   haStar: number; // addendum coefficient (typ. 1)
   cStar: number; // clearance coefficient (typ. 0.25)
   rimDiameter?: number; // internal ring: outer rim diameter (optional)
+  // ---- worm-pair extras (flat & optional; ignored by spur/helical/rack/internal) ----
+  variant?: "za" | "zi" | "globoid"; // worm thread form
+  q?: number; // worm diameter quotient, d1 = q·mx
+  hand?: 1 | -1; // helix hand (1 = right)
+  zMate?: number; // the *other* member's tooth count (worm→z2, wormwheel→z1)
 }
 
 export type Point = [number, number];
@@ -156,6 +161,54 @@ export function gearMetrics(p: GearParams, z2?: number): GearMetrics {
   return m;
 }
 
+// ---- Tooth-root bending strength (齿根弯曲强度, Lewis 简化式) ----------------
+// σ_F = Ft / (b·mn·Y). Y = Lewis form factor by *virtual* tooth number
+// (zv = z/cos³β for helical). Compared against an allowable σ_FP → safety S_F.
+
+// Lewis form factor Y (module-based, 20° full-depth involute), keyed by tooth
+// number. Linearly interpolated between rows; clamped past both ends. Rack
+// (z→∞) tends to ≈0.485.
+const LEWIS_Y: [number, number][] = [
+  [12, 0.245], [14, 0.277], [16, 0.296], [18, 0.309], [20, 0.322], [25, 0.34],
+  [30, 0.358], [40, 0.389], [50, 0.408], [60, 0.421], [80, 0.446], [100, 0.46],
+  [150, 0.472], [300, 0.48], [1000, 0.485],
+];
+
+/** Lewis form factor Y for a (virtual) tooth number, linearly interpolated. */
+export function lewisFormFactor(zv: number): number {
+  const first = LEWIS_Y[0];
+  const last = LEWIS_Y[LEWIS_Y.length - 1];
+  if (zv <= first[0]) return first[1];
+  if (zv >= last[0]) return last[1];
+  for (let i = 1; i < LEWIS_Y.length; i++) {
+    const [z0, y0] = LEWIS_Y[i - 1];
+    const [z1, y1] = LEWIS_Y[i];
+    if (zv <= z1) return y0 + ((y1 - y0) * (zv - z0)) / (z1 - z0);
+  }
+  return last[1];
+}
+
+export interface BendingInput {
+  Ft: number; // 切向力 N (UI 已由扭矩 T 或 功率+转速 换算)
+  sigmaFP: number; // 许用弯曲应力 σ_FP (MPa)
+}
+
+export interface BendingResult {
+  zv: number; // 当量齿数 z/cos³β (直齿 = z)
+  Y: number; // Lewis 齿形系数
+  sigmaF: number; // 齿根弯曲应力 σ_F (MPa)
+  SF: number; // 安全系数 = σ_FP / σ_F
+}
+
+/** Lewis tooth-root bending stress & safety factor. b, mn in mm → σ in MPa. */
+export function bendingStrength(p: GearParams, inp: BendingInput): BendingResult {
+  const zv = p.z / Math.cos(p.beta) ** 3; // virtual tooth count (spur: β=0 → z)
+  const Y = lewisFormFactor(zv);
+  const sigmaF = inp.Ft / (p.b * p.mn * Y); // N / mm² = MPa
+  const SF = sigmaF > 0 ? inp.sigmaFP / sigmaF : Infinity;
+  return { zv, Y, sigmaF, SF };
+}
+
 // ---- Involute tooth contour ------------------------------------------------
 
 interface ContourOpts {
@@ -276,4 +329,102 @@ export function rackProfile(p: GearParams, teeth: number): Point[] {
   }
   const length = teeth * pitch;
   return [[0, back], ...top, [length, back]];
+}
+
+// ---- Worm pair (蜗杆副) -----------------------------------------------------
+// A worm is a helicoid, so slicing it perpendicular to its axis gives congruent
+// transverse sections that differ only by a screw rotation. We loft those sections
+// in the worker — exact for ZA/ZI, and the globoid variant just shifts each section's
+// radial band outward along the enveloping arc to get the hourglass waist.
+
+const wormStarts = (p: GearParams) => (p.type === "worm" ? Math.round(p.z) : Math.round(p.zMate ?? 1));
+const wheelTeeth = (p: GearParams) => (p.type === "worm" ? Math.round(p.zMate ?? 40) : Math.round(p.z));
+
+/** Worm-pair derived dimensions (works for either member). */
+export function wormDerive(p: GearParams) {
+  const mx = p.mn; // axial module
+  const q = p.q ?? 10; // diameter quotient
+  const z1 = wormStarts(p);
+  const z2 = wheelTeeth(p);
+  const d1 = q * mx; // worm reference diameter
+  const lead = Math.PI * mx * z1; // axial lead of the helix
+  const gamma = Math.atan(z1 / q); // lead angle = atan(lead / (π·d1))
+  const da1 = d1 + 2 * p.haStar * mx;
+  const df1 = d1 - 2 * (p.haStar + p.cStar) * mx;
+  const d2 = mx * z2; // wheel pitch diameter
+  const a = (d1 + d2) / 2; // center distance
+  return { mx, q, z1, z2, d1, da1, df1, gamma, lead, d2, a };
+}
+
+/** One transverse section of the worm at axial station `stationZ` (0..b), plus the
+ *  screw rotation to apply before lofting. z1 threads; flank per `variant`. */
+export function wormSection(p: GearParams, stationZ: number, ppf: number): { points: Point[]; rot: number } {
+  const { z1, d1, da1, df1, lead, d2, a } = wormDerive(p);
+  const hand = p.hand ?? 1;
+  const variant = p.variant ?? "za";
+  const rRef = d1 / 2;
+
+  // globoid: shift the whole radial band outward by the enveloping-arc offset (throat at center).
+  let delta = 0;
+  if (variant === "globoid") {
+    const u = stationZ - p.b / 2; // axial offset from throat
+    const Rp = d2 / 2;
+    const uc = Math.min(Math.abs(u), Rp * 0.999); // worm length can't exceed wheel Ø
+    delta = a - Math.sqrt(Rp * Rp - uc * uc) - rRef;
+  }
+  const tipR = da1 / 2 + delta;
+  const rootR = df1 / 2 + delta;
+
+  const alpha = p.alphaN;
+  const halfRef = Math.PI / (2 * z1); // half thread thickness at reference (thickness = space)
+  let startR = rootR;
+  let halfAngleAt: (r: number) => number;
+  if (variant === "zi") {
+    // ponytail: transverse flank as involute of base circle rb=rRef·cosα — first-order ZI,
+    // not the exact involute helicoid. Visibly involute-curved; good for print scale.
+    const rb = rRef * Math.cos(alpha);
+    startR = Math.max(rb, rootR);
+    const invR = (r: number) => { const c = Math.min(1, rb / r); return Math.tan(Math.acos(c)) - Math.acos(c); };
+    const inv0 = invR(rRef);
+    halfAngleAt = (r) => halfRef - (invR(Math.max(r, rb)) - inv0);
+  } else {
+    // ponytail: ZA / globoid flank = Archimedean spiral (θ linear in r), straight in axial section.
+    const k = (2 * Math.PI * Math.tan(alpha)) / lead;
+    halfAngleAt = (r) => halfRef - k * (r - rRef);
+  }
+
+  const pts: Point[] = [];
+  const push = (r: number, ang: number) => pts.push([r * Math.cos(ang), r * Math.sin(ang)]);
+  const tau = (2 * Math.PI) / z1;
+  const n = Math.max(2, ppf);
+  const tipHalf = Math.max(0, halfAngleAt(tipR));
+  const rootHalf = halfAngleAt(startR);
+  const dropped = startR > rootR + 1e-9;
+
+  for (let j = 0; j < z1; j++) {
+    const c = j * tau;
+    if (dropped) push(rootR, c - rootHalf); // radial drop to root, right side
+    for (let i = 0; i <= n; i++) { const r = startR + ((tipR - startR) * i) / n; push(r, c - halfAngleAt(r)); }
+    if (tipHalf <= 1e-6) push(tipR, c);
+    else for (let i = 1; i < 3; i++) push(tipR, c - tipHalf + (2 * tipHalf * i) / 3);
+    for (let i = 0; i <= n; i++) { const r = tipR - ((tipR - startR) * i) / n; push(r, c + halfAngleAt(r)); }
+    if (dropped) push(rootR, c + rootHalf);
+    const gapStart = c + rootHalf, gapEnd = (j + 1) * tau - rootHalf;
+    for (let i = 1; i < 3; i++) push(rootR, gapStart + ((gapEnd - gapStart) * i) / 3);
+  }
+  return { points: pts, rot: (2 * Math.PI * hand * stationZ) / lead };
+}
+
+/** Crossed-axis layout for the worm-wheel pair. speedRatio = z1/z2 (wheel is slow). */
+export function wormWheelLayout(p: GearParams, z2: number) {
+  const { z1, a } = wormDerive({ ...p, type: "worm", zMate: z2 });
+  return { a, speedRatio: z1 / z2, phase: 0 };
+}
+
+/** Worm-drive metrics: lead angle, ratio, self-locking flag, rough efficiency. */
+export function wormMetrics(p: GearParams, z2: number) {
+  const { z1, d1, d2, gamma, lead, a } = wormDerive({ ...p, type: "worm", zMate: z2 });
+  const rho = Math.atan(0.1); // ponytail: fixed friction coefficient f≈0.1 (~5.7°); good enough for a warning
+  const eta = Math.tan(gamma) / Math.tan(gamma + rho);
+  return { gamma, lead, d1, d2, a, i: z2 / z1, selfLocking: gamma < rho, eta };
 }

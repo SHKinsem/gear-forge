@@ -369,8 +369,11 @@
         <button data-type="helical">斜齿轮 <em>Helical</em></button>
         <button data-type="rack" id="t-rack">齿条 <em>Rack</em></button>
         <button data-type="internal" id="t-internal">内齿圈 <em>Internal</em></button>
-        <button data-type="worm" id="t-worm">蜗杆 <em>Worm</em></button>
-        <button data-type="wormwheel" id="t-wheel">蜗轮 <em>Wheel</em></button>
+        <!-- 蜗杆/蜗轮入口暂时下线：设计功能未达标，先不对外开放。底层建模/计算代码保留，
+             去掉这两个按钮的 hidden 即可恢复。updateVisibility 的 show("t-wheel",…) 只清 inline
+             style，hidden 作为兜底仍隐藏，故无需改 main.ts。 -->
+        <button data-type="worm" id="t-worm" hidden>蜗杆 <em>Worm</em></button>
+        <button data-type="wormwheel" id="t-wheel" hidden>蜗轮 <em>Wheel</em></button>
       </div>
 
       <section class="sec" id="sec-gear">

@@ -104,6 +104,68 @@ let pair = { phase2: 0, speedRatio: 1 };
 let theta = 0, playing = true, speed = 1, last = performance.now();
 let reframe = false; // dolly camera to fit the pair on the next layout
 
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+// ---- camera framing --------------------------------------------------------
+// Fit the visible gear(s) in view along a chosen direction. Without a direction
+// it keeps the current orbit angle (a pure "zoom to fit"). Single mode has no
+// other recovery path, so a wild scale jump (Ø200 ring → Ø8 pinion) auto-fits.
+const _box = new THREE.Box3();
+const _sphere = new THREE.Sphere();
+const _dir = new THREE.Vector3();
+let lastFitRadius = 0; // baseline for single-mode auto-fit threshold
+
+// standard view directions (camera sits along dir, looking back at the target)
+const ISO = new THREE.Vector3(0.7, 0.55, 0.9);
+const TOP = new THREE.Vector3(0, 1, 0.0001); // tiny z so OrbitControls keeps an up-vector
+const FRONT = new THREE.Vector3(0, 0, 1);
+
+function visibleGearMeshes(): THREE.Mesh[] {
+  return (mode === "single" ? [singleGear.mesh] : [pinionGear.mesh, wheelGear.mesh])
+    .filter((m) => m.visible && (m.geometry.attributes.position?.count ?? 0) > 0);
+}
+
+function contentSphere(): THREE.Sphere | null {
+  scene.updateMatrixWorld(true);
+  _box.makeEmpty();
+  const meshes = visibleGearMeshes();
+  if (!meshes.length) return null;
+  for (const m of meshes) _box.expandByObject(m);
+  if (_box.isEmpty()) return null;
+  return _box.getBoundingSphere(_sphere);
+}
+
+function fitView(dir?: THREE.Vector3) {
+  const s = contentSphere();
+  if (!s) return;
+  const r = Math.max(s.radius, 1);
+  const dist = (r / Math.sin((camera.fov * DEG) / 2)) * 1.2; // pad so it isn't edge-to-edge
+  if (dir) _dir.copy(dir).normalize();
+  else {
+    _dir.copy(camera.position).sub(controls.target);
+    if (_dir.lengthSq() < 1e-6) _dir.set(0.7, 0.55, 0.9);
+    _dir.normalize();
+  }
+  camera.position.copy(s.center).addScaledVector(_dir, dist);
+  controls.target.copy(s.center);
+  camera.near = Math.max(0.1, dist - r * 4);
+  camera.far = dist + r * 6;
+  camera.updateProjectionMatrix();
+  controls.update();
+  lastFitRadius = r;
+}
+
+// Called after a single-mode preview lands: reframe only when the model's scale
+// changed enough that the old framing would leave it tiny or clipped.
+function maybeAutoFitSingle() {
+  if (mode !== "single") return;
+  const s = contentSphere();
+  if (!s) return;
+  const r = Math.max(s.radius, 1);
+  const ratio = lastFitRadius === 0 ? Infinity : Math.max(r / lastFitRadius, lastFitRadius / r);
+  if (ratio > 1.4) fitView();
+}
+
 function resize() {
   const w = main.clientWidth, h = main.clientHeight;
   renderer.setSize(w, h);
@@ -121,6 +183,10 @@ function loop() {
     theta += speed * dt;
     pinionGear.mesh.rotation.z = theta;
     wheelGear.mesh.rotation.z = pair.phase2 - theta * pair.speedRatio; // opposite sense
+  } else if (mode === "single" && !reduceMotion && !selected) {
+    // ambient slow spin so a single gear reads as a 3D object, not a flat render.
+    // Pauses while a gear is selected (steady view for reading the spec card).
+    singleGear.mesh.rotation.z += 0.35 * dt;
   }
   controls.update();
   updateCard();
@@ -152,6 +218,7 @@ const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "modu
 let reqId = 0;
 let previewGen = 0; // bumped every rebuild; stale previews are dropped
 let outstanding = 0; // in-flight builds (drives the busy bar / download button)
+let stepDone = 0, stepTotal = 0; // STEP export progress across a (possibly 2-file) batch
 type Job = { slot: 1 | 2; gen: number; kind: "preview" | "step"; z: number };
 const jobs = new Map<number, Job>();
 const overlay = $("overlay");
@@ -184,7 +251,10 @@ worker.onmessage = (e: MessageEvent) => {
   if (m.kind === "preview") {
     if (!job || job.gen !== previewGen) return; // ignore stale
     applyGeometry(job.slot, m.vertices, m.triangles, m.normals);
+    if (reframe) { fitView(ISO); reframe = false; } // pair/mode-switch: frame once geometry exists
+    else maybeAutoFitSingle(); // single-mode scale jump recovery
     setStatus("");
+    showPickHintOnce(); // first geometry on screen → nudge that gears are clickable
   } else {
     let name: string;
     if (isWorm(curType)) {
@@ -202,8 +272,9 @@ worker.onmessage = (e: MessageEvent) => {
     a.download = name;
     a.click();
     URL.revokeObjectURL(url);
+    stepDone++;
     if (outstanding === 0) dlBtn.disabled = false;
-    setStatus("已导出 STEP");
+    setStatus(stepTotal > 1 ? `已导出 ${stepDone}/${stepTotal} · ${name}` : `已导出 ${name}`);
   }
 };
 
@@ -246,18 +317,37 @@ function applySolve(): boolean {
   const solveFor = ($("solveFor") as HTMLSelectElement).value as SolveFor | "none";
   const fields: SolveFor[] = ["beta", "d", "mn", "z"];
   for (const f of fields) markReadonly(f, false);
+  clearSolveError();
   if (solveFor === "none" || curType === "rack") return true;
 
   const eff = curType === "helical" ? num("beta") * DEG : 0; // β only applies to helical
   const known = { mn: num("mn"), z: Math.round(num("z")), d: num("d"), beta: eff };
   const r = solveParams(known, solveFor);
-  if (r.error) { setStatus(r.error, true); return false; }
+  if (r.error) { showSolveError(r.error, solveFor); return false; }
   const el = $(solveFor) as HTMLInputElement;
   el.value = solveFor === "beta" ? (r.value / DEG).toFixed(3)
     : solveFor === "z" ? String(r.value)
     : r.value.toFixed(3);
   markReadonly(solveFor, true);
   return true;
+}
+
+// Solver errors are shown twice: inline right under the solve-for control (near
+// its cause) with the culprit inputs flagged, and in the bottom status line.
+const solveErrEl = $("solve-err");
+// which raw inputs feed each solve target — flag them all so the fix is obvious
+const SOLVE_INPUTS: Record<SolveFor, string[]> = {
+  beta: ["mn", "z", "d"], d: ["mn", "z"], mn: ["d", "z"], z: ["d", "mn"],
+};
+function showSolveError(msg: string, solveFor: SolveFor) {
+  setStatus(msg, true);
+  solveErrEl.textContent = msg;
+  solveErrEl.classList.remove("hide");
+  for (const id of SOLVE_INPUTS[solveFor]) $(id).classList.add("bad");
+}
+function clearSolveError() {
+  solveErrEl.classList.add("hide");
+  for (const id of ["mn", "z", "d", "beta"]) $(id).classList.remove("bad");
 }
 
 function markReadonly(field: SolveFor, ro: boolean) {
@@ -324,6 +414,11 @@ const mrow = (k: string, v: string, note = "", status = "") =>
   `<div class="m ${status}"><span class="mk">${k}</span>` +
   `<span class="mv">${v}${note ? `<i class="mn">${note}</i>` : ""}</span></div>`;
 
+// Legend for the value colouring — appended whenever coloured metrics are shown.
+const METRICS_LEGEND =
+  `<div class="legend"><span><i class="lo"></i>合格</span>` +
+  `<span><i class="lw"></i>注意</span><span><i class="lb"></i>超限</span></div>`;
+
 function renderWormMetrics() {
   const p = readParams();
   const z2 = curType === "worm" ? Math.round(num("z2")) : Math.round(num("z"));
@@ -339,7 +434,7 @@ function renderWormMetrics() {
   h += mrow("传动比 i = z₂/z₁", f(m.i));
   h += mrow("估算效率 η", (m.eta * 100).toFixed(1) + "%", "f≈0.1 粗估", m.eta < 0.5 ? "warn" : "ok");
   h += mrow("自锁 self-locking", m.selfLocking ? "是" : "否", "γ<~5.7° 自锁", m.selfLocking ? "warn" : "ok");
-  metricsEl.innerHTML = h;
+  metricsEl.innerHTML = h + METRICS_LEGEND;
 }
 
 function renderMetrics() {
@@ -405,7 +500,7 @@ function renderMetrics() {
       h += row("安全系数 S_F", f(bend.SF), "建议 ≥1.25~1.5", hi(bend.SF, 1.5, 1.25));
     }
   }
-  metricsEl.innerHTML = h;
+  metricsEl.innerHTML = h + METRICS_LEGEND;
 }
 
 // ---- UI wiring -------------------------------------------------------------
@@ -458,6 +553,20 @@ function updateVisibility() {
   if (curType === "worm")
     txt("mate-hint", "蜗轮由蜗杆参数派生 (mₓ · z₁ · q · α · 旋向)，此处仅设蜗轮齿数 z₂。");
   else txt("mate-hint", "mₙ · αₙ · β 与主齿轮相同 — 啮合的必要条件,故此处只设齿数。");
+
+  updateDownloadLabel();
+}
+
+// The Download button states its payload so a pair's two-file export (which some
+// browsers gate behind a "allow multiple downloads" prompt) is never a surprise.
+function updateDownloadLabel() {
+  const btn = dlBtn;
+  if (mode === "pair") {
+    const pieces = curType === "worm" ? "蜗杆 + 蜗轮" : "齿轮副 ①②";
+    btn.textContent = `下载 STEP · ${pieces} (2 件)`;
+  } else {
+    btn.textContent = "下载 STEP";
+  }
 }
 
 // Mate: for a worm drive the slot-2 is the derived wheel; otherwise a mate gear
@@ -482,12 +591,8 @@ function layoutPair(a: number, b1: number, worm: boolean) {
     pinionGear.mesh.position.set(0, 0, 0);
     pairGroup.position.set(-a / 2, -b1 / 2, 0);
   }
-  if (reframe) {
-    const dist = (a + 40) * 1.8;
-    camera.position.set(dist * 0.55, dist * 0.45, dist * 0.75);
-    controls.target.set(0, 0, 0);
-    reframe = false;
-  }
+  // Framing is deferred to the preview handler (fitView needs the built geometry,
+  // which the worker hasn't returned yet at layout time). `reframe` stays set.
 }
 
 // ---- pick a 3D gear → anchored floating card -------------------------------
@@ -551,14 +656,56 @@ let downX = 0, downY = 0;
 renderer.domElement.addEventListener("pointerdown", (e: PointerEvent) => { downX = e.clientX; downY = e.clientY; });
 renderer.domElement.addEventListener("pointerup", (e: PointerEvent) => {
   if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return; // a drag, not a click
-  const r = renderer.domElement.getBoundingClientRect();
-  const ndc = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
-  raycaster.setFromCamera(ndc, camera);
-  const hit = raycaster.intersectObjects(pickable().map((g) => g.mesh), false)[0];
-  if (hit) select(hit.object.userData.gear as Gear);
+  const hit = pickAt(e.clientX, e.clientY);
+  if (hit) { select(hit); dismissPickHint(); }
   else deselect();
 });
 $("pc-x").addEventListener("click", deselect);
+
+// Raycast the pickable gears at a screen point; returns the hit Gear or null.
+function pickAt(clientX: number, clientY: number): Gear | null {
+  const r = renderer.domElement.getBoundingClientRect();
+  const ndc = new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const hit = raycaster.intersectObjects(pickable().map((g) => g.mesh), false)[0];
+  return hit ? (hit.object.userData.gear as Gear) : null;
+}
+
+// Hover affordance: pointer cursor over a clickable gear (skipped mid-drag/orbit).
+let hovering = false;
+renderer.domElement.addEventListener("pointermove", (e: PointerEvent) => {
+  if (e.buttons) return; // dragging/orbiting — don't thrash the cursor
+  const over = !!pickAt(e.clientX, e.clientY);
+  if (over !== hovering) {
+    hovering = over;
+    renderer.domElement.classList.toggle("over-gear", over);
+  }
+});
+
+// One-time "click a gear" nudge: shows after the first preview, auto-hides on
+// the first pick or after a while. Suppressed once the user has dismissed it.
+const pickHint = $("pick-hint");
+let pickHintDone = localStorage.getItem("gf-pick-hint") === "done";
+let pickHintTimer: number | undefined;
+function showPickHintOnce() {
+  if (pickHintDone) return;
+  pickHint.classList.add("show");
+  clearTimeout(pickHintTimer);
+  pickHintTimer = window.setTimeout(dismissPickHint, 6000);
+}
+function dismissPickHint() {
+  if (pickHintDone) return;
+  pickHintDone = true;
+  localStorage.setItem("gf-pick-hint", "done");
+  pickHint.classList.remove("show");
+  clearTimeout(pickHintTimer);
+}
+
+// ---- camera control cluster ------------------------------------------------
+$("cam-fit").addEventListener("click", () => fitView());
+$("cam-iso").addEventListener("click", () => fitView(ISO));
+$("cam-top").addEventListener("click", () => fitView(TOP));
+$("cam-front").addEventListener("click", () => fitView(FRONT));
 
 let timer: number | undefined;
 // In derive mode σ_FP (σ_Flim) is computed from flexural strength × φ; keep #sfp synced.
@@ -644,6 +791,18 @@ document.querySelectorAll("aside input, aside select").forEach((el) => {
   el.addEventListener("input", schedule);
 });
 
+// Collapsible title-block sections. State persists per-section in localStorage so
+// a machinist who works with Load collapsed keeps it that way across reloads.
+document.querySelectorAll<HTMLElement>(".sec-h[data-toggle]").forEach((h) => {
+  const id = h.dataset.toggle!;
+  const sec = $(id);
+  if (localStorage.getItem("gf-collapsed-" + id) === "1") sec.classList.add("collapsed");
+  h.addEventListener("click", () => {
+    const collapsed = sec.classList.toggle("collapsed");
+    localStorage.setItem("gf-collapsed-" + id, collapsed ? "1" : "0");
+  });
+});
+
 // Load mode toggle: swap torque ⇄ power/rpm rows.
 $("loadMode").addEventListener("change", updateVisibility);
 // σ_FP source toggle: show/hide σ_b·φ rows, lock/unlock σ_Flim, resync.
@@ -707,7 +866,9 @@ $("speed").addEventListener("input", () => {
 dlBtn.addEventListener("click", () => {
   if (!applySolve()) return;
   dlBtn.disabled = true;
-  setStatus("正在生成 STEP…");
+  stepDone = 0;
+  stepTotal = mode === "pair" ? 2 : 1;
+  setStatus(stepTotal > 1 ? "正在生成 STEP… (2 件)" : "正在生成 STEP…");
   if (mode === "pair") {
     const p = readParams();
     const g2 = gear2Params();

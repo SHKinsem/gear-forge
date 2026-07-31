@@ -2,8 +2,8 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import {
   solveParams, gearMetrics, pairLayout, wormMetrics, wormWheelLayout, wormDerive,
-  derive, bendingStrength,
-  type GearParams, type GearType, type SolveFor,
+  derive, bendingStrength, pairShift,
+  type GearParams, type GearType, type SolveFor, type BendingMethod,
 } from "./gear-math";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -27,7 +27,7 @@ scene.add(key);
 // A gear owns its mesh + material + params + identity. Picking needs a mesh→params
 // map, so the loose meshes become Gear instances; each clones its own material so
 // selection highlight (emissive) never bleeds onto the other gear.
-type Load = { T: number; Ft: number; sigmaFP: number };
+type Load = { T: number; Ft: number; sigmaFP: number; method: BendingMethod };
 
 class Gear {
   readonly mesh: THREE.Mesh;
@@ -64,11 +64,15 @@ class Gear {
     } else if (p.type !== "rack") {
       h += pcRow("d", fmt(derive(p).d) + " mm");
       if (p.type === "helical") h += pcRow("β", fmt((p.beta * 180) / Math.PI) + "°");
+      // each gear owns its shift — showing it here is how you tell ① from ② at a glance
+      if (p.x !== 0) h += pcRow("x", fmt(p.x));
     }
     h += pcRow("b", fmt(p.b) + " mm");
     if ((p.type === "spur" || p.type === "helical") && Number.isFinite(load.Ft)) {
-      const b = bendingStrength(p, { Ft: load.Ft, sigmaFP: load.sigmaFP });
-      h += pcRow("S_F", fmt(b.SF), sfClass(b.SF));
+      const b = bendingStrength(p, { Ft: load.Ft, sigmaFP: load.sigmaFP, method: load.method });
+      h += Number.isFinite(b.SF)
+        ? pcRow("S_F", fmt(b.SF), sfClass(b.SF))
+        : pcRow("S_F", "超范围", "bad"); // ISO geometry out of range — don't fake a number
     }
     return h;
   }
@@ -299,16 +303,37 @@ function readParams(): GearParams {
     z: worm ? (curType === "worm" ? Math.round(num("z1")) : Math.round(num("z"))) : Math.round(num("z")),
     alphaN: num("alphaN") * DEG,
     beta: isHelical ? num("beta") * DEG : 0,
-    x: curType === "rack" || worm || mode === "pair" ? 0 : num("x"), // pair/worm force x=0
+    x: curType === "rack" || worm ? 0 : num("x"), // rack/worm have no shift input
     b: num("b"),
     haStar: num("haStar"),
     cStar: num("cStar"),
+    rhoFP: num("rhofp"),
     rimDiameter: curType === "internal" ? num("rim") : undefined,
     variant: worm ? (sel("variant") as GearParams["variant"]) : undefined,
     q: worm ? num("q") : undefined,
     hand: worm ? (parseInt(sel("hand")) as 1 | -1) : undefined,
     // worm: mate = wheel teeth (z2 field); wormwheel: mate = starts z1
     zMate: worm ? (curType === "worm" ? Math.round(num("z2")) : Math.round(num("z1"))) : undefined,
+  };
+}
+
+/** Gear ②'s shift coefficient. Only external spur/helical pairs support it. */
+const readX2 = () => (shiftablePair() ? num("x2") : 0);
+// A shifted pair needs two external involute cylindrical gears — worm drives and
+// rack/internal keep x=0 (their mesh equations aren't the ones pairShift solves).
+const shiftablePair = () => mode === "pair" && (curType === "spur" || curType === "helical");
+
+/** Both members of a spur/helical pair, with the pair's Δy injected so preview, STEP
+ *  and the metrics panel all use the same tip-shortened geometry. */
+function pairParams(): { p1: GearParams; p2: GearParams; ps: ReturnType<typeof pairShift> } {
+  const base = readParams();
+  const z2 = Math.round(num("z2"));
+  const x2 = readX2();
+  const ps = pairShift(base, z2, x2);
+  return {
+    p1: { ...base, dy: ps.dy },
+    p2: { ...base, z: z2, x: x2, dy: ps.dy, beta: -base.beta },
+    ps,
   };
 }
 
@@ -380,11 +405,13 @@ function updateHud() {
   }
   if (mode === "pair") {
     const z2 = Math.round(num("z2"));
-    const L = pairLayout(readParams(), z2);
+    const L = pairLayout(readParams(), z2, readX2());
+    const shifted = Math.abs(readX2() + num("x")) > 1e-9;
     hudEl.innerHTML =
       hudRow("mₙ", String(mn)) +
       hudRow("z₁ / z₂", `${z} / ${z2}`) +
-      hudRow("a", `${L.a.toFixed(2)} mm`) +
+      // a_w ≠ a only when Σx ≠ 0; label it so the number is never ambiguous
+      hudRow(shifted ? "a_w" : "a", `${L.aw.toFixed(2)} mm`) +
       hudRow("i", (z2 / z).toFixed(3));
   } else {
     hudEl.innerHTML =
@@ -395,19 +422,76 @@ function updateHud() {
   }
 }
 
+// ---- per-section derived readouts -----------------------------------------
+// Each gear section shows what its own inputs derive to (d / d_a / d_f); the drive
+// section shows what the *pair* derives to (a, a_w, α_wt, Δy). Pure display —
+// same numbers the metrics panel uses, put where the inputs that cause them are.
+const roRow = (k: string, v: string, cls = "") =>
+  `<span class="rk">${k}</span><span class="rv ${cls}">${v}</span>`;
+const roSep = '<span class="rsep"></span>';
+const f2 = (v: number) => v.toFixed(2);
+
+function renderReadouts() {
+  const driveRo = $("drive-ro"), g1Ro = $("g1-ro"), g2Ro = $("g2-ro");
+  driveRo.innerHTML = g1Ro.innerHTML = g2Ro.innerHTML = "";
+  if (isWorm(curType) || curType === "rack") return; // their own metrics panel covers these
+
+  const p = readParams();
+  const { d, da, df } = derive(p);
+
+  if (curType === "internal") {
+    // An internal ring inverts tip/root: the tip is the *inner* (small) circle. Mirrors
+    // the raInt/rfInt formulas profile2D builds the plug from — derive()'s external
+    // da/df don't apply here, so compute them rather than print misleading numbers.
+    const daInt = d - 2 * p.mn * (p.haStar - p.x);
+    const dfInt = d + 2 * p.mn * (p.haStar + p.cStar + p.x);
+    g1Ro.innerHTML =
+      roRow("d", f2(d)) + roRow("d_a 内", f2(daInt)) + roRow("d_f 外", f2(dfInt));
+    return;
+  }
+
+  if (mode === "pair") {
+    const { p1, p2, ps } = pairParams();
+    const m1 = derive(p1), m2 = derive(p2);
+    const c = ps.aw - m1.da / 2 - m2.df / 2; // actual tip clearance (Δy keeps this at c*·mn)
+    const shifted = Math.abs(ps.sumX) > 1e-9;
+    driveRo.innerHTML =
+      roRow("Σx", ps.sumX.toFixed(3)) +
+      roRow("α_wt", f2((ps.alphaWt * 180) / Math.PI) + "°") +
+      roSep +
+      roRow("a 标准", f2(ps.a)) +
+      roRow("a_w 工作", f2(ps.aw), shifted ? "warn" : "") +
+      roRow("y", ps.y.toFixed(4)) +
+      roRow("Δy 齿顶降低", ps.dy.toFixed(4)) +
+      roRow("顶隙 c", f2(c) + " mm");
+    g1Ro.innerHTML =
+      roRow("d₁", f2(m1.d)) + roRow("d_a1", f2(m1.da)) + roRow("d_f1", f2(m1.df));
+    g2Ro.innerHTML =
+      roRow("d₂", f2(m2.d)) + roRow("d_a2", f2(m2.da)) + roRow("d_f2", f2(m2.df));
+    return;
+  }
+  // single mode: only gear ① exists
+  g1Ro.innerHTML = roRow("d", f2(d)) + roRow("d_a", f2(da)) + roRow("d_f", f2(df));
+}
+
 // ---- engineering metrics panel (pure math, instant, no worker) -------------
 const metricsEl = $("metrics") as HTMLDivElement;
 
 // Load = gear ①'s torque T₁ → common mesh force Ft = 2000·T₁/d₁ (shared by both gears),
 // plus the allowable σ_FP. Computed once from the pinion; reused by the metrics panel and
 // the pick card so both agree on the same Ft. Recomputed on every schedule().
-let currentLoad: Load = { T: 0, Ft: 0, sigmaFP: 0 };
+let currentLoad: Load = { T: 0, Ft: 0, sigmaFP: 0, method: "iso" };
 function computeLoad(pinion: GearParams): Load {
   const d = derive(pinion).d;
   const T = sel("loadMode") === "power"
     ? (9550 * num("power")) / Math.max(1e-9, num("rpm")) // T = 9550·P[kW]/n[rpm]
     : num("torque");
-  return { T, Ft: (2000 * T) / Math.max(1e-9, d), sigmaFP: num("sfp") };
+  return {
+    T,
+    Ft: (2000 * T) / Math.max(1e-9, d),
+    sigmaFP: num("sfp"),
+    method: sel("bendMethod") as BendingMethod,
+  };
 }
 
 const mrow = (k: string, v: string, note = "", status = "") =>
@@ -442,7 +526,9 @@ function renderMetrics() {
   // Clean external-gear formulas only apply to spur/helical; hide otherwise.
   if (curType !== "spur" && curType !== "helical") { metricsEl.innerHTML = ""; return; }
   const p = readParams();
-  const m = gearMetrics(p, mode === "pair" ? Math.round(num("z2")) : undefined);
+  const paired = mode === "pair";
+  const x2 = readX2();
+  const m = gearMetrics(p, paired ? Math.round(num("z2")) : undefined, x2);
   const f = (v: number) => v.toFixed(3);
   // note = recommended range; status colours the value pass(ok)/caution(warn)/fail(bad).
   const row = (k: string, v: string, note = "", status = "") =>
@@ -451,54 +537,97 @@ function renderMetrics() {
   const hi = (v: number, warn: number, bad: number) => (v < bad ? "bad" : v < warn ? "warn" : "ok"); // higher better
   const lo = (v: number, warn: number, bad: number) => (v > bad ? "bad" : v > warn ? "warn" : "ok"); // lower better
 
-  let h = "<h4>几何 geometry</h4>";
+  let h = "<h4>几何 geometry · 齿轮①</h4>";
   h += row("端面模数 mₜ", f(m.mt));
   h += row("端面压力角 αₜ", f(m.alphaTdeg) + "°");
   h += row("基圆 d_b", f(m.db));
-  h += row("齿顶圆 d_a", f(m.da));
+  h += row("齿顶圆 d_a", f(m.da), m.dy ? "已减齿顶降低 Δy" : "");
   h += row("齿根圆 d_f", f(m.df));
   h += row("端面齿顶厚 s_a", m.pointed ? "变尖!" : f(m.sa), "建议 ≥0.4mₙ",
     m.pointed ? "bad" : m.saThin ? "warn" : "ok");
-  h += row("不根切最少齿数", m.zMin.toFixed(1), m.undercut ? "当前已根切!" : "z 需 ≥ 此值",
+  h += row("不根切最少齿数", m.zMin.toFixed(1),
+    m.undercut ? "当前已根切! 可增大 x" : p.x > 0 ? "正变位已降低此值" : "z 需 ≥ 此值",
     m.undercut ? "bad" : "ok");
   if (curType === "helical") h += row("纵向重合度 ε_β", f(m.epsBeta), "越大轴向越平稳");
 
+  // ---- profile shift (变位) — pair only; the shift is a property of the mesh ----
+  if (m.sumX !== undefined) {
+    const cRef = p.cStar * p.mn;
+    const c = m.tipClearance!;
+    const angular = Math.abs(m.sumX) > 1e-9;
+    h += "<h4>变位 profile shift</h4>";
+    h += row("变位系数 x₁ / x₂", `${f(p.x)} / ${f(x2)}`,
+      angular ? "角变位 (Σx≠0)" : "高度变位 (Σx=0)");
+    h += row("变位系数和 Σx", f(m.sumX!));
+    h += row("啮合角 α_wt", f(m.alphaWtDeg!) + "°", angular ? "≠ αₜ,因 Σx≠0" : "= αₜ");
+    h += row("标准中心距 a", f(m.a!) + " mm");
+    h += row("工作中心距 a_w", f(m.aw!) + " mm", angular ? "装配按此值" : "与 a 相同",
+      angular ? "warn" : "");
+    h += row("中心距变动系数 y", m.y!.toFixed(4));
+    h += row("齿顶降低系数 Δy", m.dy!.toFixed(4), m.dy! > 1e-9 ? "已计入齿顶圆" : "");
+    // Δy is *defined* as Σx−y, which makes c ≡ c*·mn identically — this row is a
+    // build-check that Δy really reached the geometry, not a pass/fail metric.
+    // The real large-shift limits are ε_α→1 (mesh continuity) and s_a→0 (pointed tip).
+    h += row("实际顶隙 c", f(c) + " mm", `= c*·mₙ ${f(cRef)},由 Δy 保证`);
+  }
+
   if (m.epsAlpha !== undefined) {
-    h += "<h4>啮合 mesh · 配 z₂ (标准安装)</h4>";
-    h += row("中心距 a", f(m.a!) + " mm");
+    h += "<h4>啮合 mesh · 配 z₂</h4>";
     h += row("传动比 i = z₂/z₁", f(Math.round(num("z2")) / p.z));
     h += row("端面重合度 ε_α", f(m.epsAlpha), "须 >1,建议 ≥1.2", hi(m.epsAlpha, 1.2, 1.0));
     h += row("总重合度 ε_γ", f(m.epsGamma!), "越大越平稳", hi(m.epsGamma!, 1.3, 1.0));
-    h += row("本轮齿根最大滑动率", f(m.slide1!), "≤2 佳,可增齿/变位降低", lo(m.slide1!, 2, 4));
-    h += row("配轮齿根最大滑动率", f(m.slide2!), "≤2 佳", lo(m.slide2!, 2, 4));
+    h += row("①齿根最大滑动率", f(m.slide1!), "≤2 佳,可增齿/变位降低", lo(m.slide1!, 2, 4));
+    h += row("②齿根最大滑动率", f(m.slide2!), "≤2 佳", lo(m.slide2!, 2, 4));
   }
 
-  // ---- tooth-root bending strength (Lewis) --------------------------------
+  // ---- tooth-root bending strength ----------------------------------------
   const loadMode = sel("loadMode");
-  const { T, Ft, sigmaFP } = currentLoad; // T is gear ①'s torque; Ft the common mesh force
+  const { T, Ft, sigmaFP, method } = currentLoad; // T is gear ①'s torque; Ft the common mesh force
   if (Number.isFinite(Ft) && Number.isFinite(sigmaFP)) {
-    h += "<h4>齿根弯曲强度 bending · Lewis</h4>";
+    const iso = method === "iso";
+    h += `<h4>齿根弯曲强度 bending · ${iso ? "ISO 6336" : "Lewis"}</h4>`;
     h += row("齿轮① 扭矩 T₁", f(T) + " N·m", loadMode === "power" ? "由 P·n 换算" : "");
     h += row("切向力 F_t", f(Ft) + " N", "啮合公共力");
     h += row("许用应力 σ_FP", f(sigmaFP) + " MPa", "两轮同材料");
+    const inp = { Ft, sigmaFP, method };
+    // Per-gear detail rows. ISO exposes the root geometry it derived (which is what makes
+    // the shift visible); Lewis only has a table lookup to show.
+    const detail = (tag: string, g: GearParams) => {
+      const b = bendingStrength(g, inp);
+      let s = "";
+      if (iso) {
+        // Out of the method's range (θ diverged / ρ_F ≤ 0). Say so instead of printing a
+        // NaN or a fake S_F — an invented safety factor is worse than a blank one.
+        if (b.converged === false) {
+          s += row(`${tag} 几何超出适用范围`, "无法校核",
+            "30° 切线法不收敛,请减小 |x| 或增大齿数", "bad");
+          return s;
+        }
+        s += row(`${tag} 齿形系数 Y_Fa`, f(b.YFa!), `x=${f(g.x)} → 齿根厚 ${f(b.sFn!)}mm`);
+        s += row(`${tag} 应力修正 Y_Sa`, f(b.YSa!), `ρ_F=${f(b.rhoF!)}mm · q_s=${f(b.qs!)}`);
+        if (b.qs! < 1 || b.qs! >= 8)
+          s += row(`${tag} q_s 超范围`, f(b.qs!), "Y_Sa 公式适用 1≤q_s<8,结果仅供参考", "warn");
+      } else {
+        s += row(`${tag} 当量齿数 z_v`, f(b.zv), curType === "helical" ? "z/cos³β" : "");
+        s += row(`${tag} 齿形系数 Y`, f(b.Y), "查表值,与变位无关");
+      }
+      s += row(`${tag} 齿根应力 σ_F`, f(b.sigmaF) + " MPa");
+      s += row(`${tag} 安全系数 S_F`, f(b.SF), "建议 ≥1.25~1.5", hi(b.SF, 1.5, 1.25));
+      return s;
+    };
     if (mode === "pair") {
-      // Same Ft, b, mn, σ_FP; only the tooth count (→ Y) differs. Fewer teeth = weaker.
-      const z2 = Math.round(num("z2"));
-      const p2 = { ...p, z: z2 };
-      const b1 = bendingStrength(p, { Ft, sigmaFP });
-      const b2 = bendingStrength(p2, { Ft, sigmaFP });
-      const bendRow = (tag: string, z: number, b: typeof b1) =>
-        row(`${tag} z=${z}`, `σ_F ${f(b.sigmaF)} · S_F ${f(b.SF)}`,
-          `Y=${f(b.Y)}`, hi(b.SF, 1.5, 1.25));
-      h += bendRow("齿轮①", p.z, b1);
-      h += bendRow("齿轮②", z2, b2);
+      // Same Ft, b, mn, σ_FP. Under ISO the two gears differ by BOTH tooth count and
+      // their own shift; under Lewis only by tooth count.
+      const { p1, p2 } = paired && (curType === "spur" || curType === "helical")
+        ? pairParams()
+        : { p1: p, p2: { ...p, z: Math.round(num("z2")) } };
+      h += detail(`①(z=${p1.z})`, p1);
+      h += detail(`②(z=${p2.z})`, p2);
     } else {
-      const bend = bendingStrength(p, { Ft, sigmaFP });
-      h += row("当量齿数 z_v", f(bend.zv), curType === "helical" ? "z/cos³β" : "");
-      h += row("齿形系数 Y", f(bend.Y));
-      h += row("齿根应力 σ_F", f(bend.sigmaF) + " MPa");
-      h += row("安全系数 S_F", f(bend.SF), "建议 ≥1.25~1.5", hi(bend.SF, 1.5, 1.25));
+      h += detail("", p);
     }
+    if (!iso)
+      h += row("提示", "Lewis 未计入变位", "正变位偏保守,负变位偏危险;建议用 ISO", "warn");
   }
   metricsEl.innerHTML = h + METRICS_LEGEND;
 }
@@ -526,15 +655,24 @@ function updateVisibility() {
   show("r-beta", curType === "helical");
   show("r-rim", !pairMode && curType === "internal");
   show("r-d", curType !== "rack" && !worm);
-  show("r-x", !pairMode && curType !== "rack" && !worm);
+  show("r-x", curType !== "rack" && !worm); // gear ① shift: single AND pair
   show("r-solve", curType !== "rack" && !worm);
-  // mate (z₂): pairs, plus a single worm (needs its wheel's tooth count for a, ratio, throat)
-  show("sec-mate", pairMode || curType === "worm");
+  // gear ②: a shiftable pair gets z₂ + x₂; a worm drive needs only its wheel's tooth count
+  const shiftable = shiftablePair();
+  show("sec-gear2", pairMode || curType === "worm");
+  show("r-x2", shiftable);
   show("r-anim", pairMode);
+  // gear-① section header reads "齿轮 ①" in pair mode, plain "齿轮" when alone
+  txt("g1-tt", pairMode ? "齿轮 ①" : "齿轮");
+  txt("g1-en", pairMode ? "Gear 1" : "Gear");
+  ($("x-label") as HTMLElement).textContent = pairMode ? "x₁" : "x";
 
-  // load check: Lewis bending only applies to spur/helical cylindrical gears
+  // load check: bending only applies to spur/helical cylindrical gears
   const cylindrical = curType === "spur" || curType === "helical";
   show("sec-load", cylindrical);
+  // ρ_fP* only feeds the ISO root geometry — hide it when Lewis is selected or the
+  // type has no bending check at all.
+  show("r-rhofp", cylindrical && sel("bendMethod") === "iso");
   const power = sel("loadMode") === "power";
   show("r-torque", !power);
   show("r-power", power);
@@ -549,10 +687,15 @@ function updateVisibility() {
   txt("mn-em", worm ? "轴向模数 mₓ" : "法向模数");
   txt("b-em", worm ? "蜗杆长度 mm" : "齿宽 mm");
   txt("z-em", curType === "wormwheel" ? "蜗轮齿数 z₂" : "齿数");
-  txt("z2-em", curType === "worm" ? "蜗轮齿数 z₂" : "配对齿数");
+  txt("z2-em", curType === "worm" ? "蜗轮齿数 z₂" : "齿数");
   if (curType === "worm")
     txt("mate-hint", "蜗轮由蜗杆参数派生 (mₓ · z₁ · q · α · 旋向)，此处仅设蜗轮齿数 z₂。");
-  else txt("mate-hint", "mₙ · αₙ · β 与主齿轮相同 — 啮合的必要条件,故此处只设齿数。");
+  else if (shiftable)
+    txt("mate-hint", "齿轮②与①共用传动段参数,自身只有齿数 z₂ 与变位系数 x₂。Σx≠0 时为角变位,工作中心距 a_w 随之改变。");
+  else txt("mate-hint", "");
+  txt("drive-hint", pairMode
+    ? "mₙ · αₙ · β 为两轮共有 — 啮合的必要条件。各轮的齿数与变位系数在下方分别设定。"
+    : "");
 
   updateDownloadLabel();
 }
@@ -569,12 +712,13 @@ function updateDownloadLabel() {
   }
 }
 
-// Mate: for a worm drive the slot-2 is the derived wheel; otherwise a mate gear
-// (same module/pressure/helix, own tooth count, opposite hand, x=0).
+// Mate: for a worm drive the slot-2 is the derived wheel; otherwise gear ②, which shares
+// the drive's mₙ/αₙ/ha*/c*/b, mirrors β, and carries its own z₂ and x₂ (plus the pair's Δy).
 function gear2Params(): GearParams {
   const p = readParams();
   if (p.type === "worm")
     return { ...p, type: "wormwheel", z: p.zMate!, zMate: p.z, beta: wormDerive(p).gamma };
+  if (shiftablePair()) return pairParams().p2;
   return { ...p, z: Math.round(num("z2")), beta: -p.beta, x: 0 };
 }
 
@@ -721,26 +865,32 @@ function schedule() {
     applySfp(); // sync σ_Flim from σ_b·φ before load/metrics read #sfp
     currentLoad = computeLoad(readParams()); // pinion/single torque → common Ft; used by metrics + card
     renderMetrics();
+    renderReadouts();
     updateHud();
     previewGen++;
     if (mode === "pair") {
       const p = readParams();
-      const g2 = gear2Params();
-      pinionGear.setParams(p);
-      wheelGear.setParams(g2);
       if (p.type === "worm") {
+        const g2 = gear2Params();
+        pinionGear.setParams(p);
+        wheelGear.setParams(g2);
         const L = wormWheelLayout(p, p.zMate!);
         pair = { phase2: 0, speedRatio: L.speedRatio };
         layoutPair(L.a, p.b, true);
         post({ slot: 1, gen: previewGen, kind: "preview", z: p.z }, p);
         post({ slot: 2, gen: previewGen, kind: "preview", z: g2.z }, g2);
       } else {
-        const z2 = Math.round(num("z2"));
-        const L = pairLayout(p, z2);
+        // Shifted pair: p1/p2 carry the pair's Δy, and the members sit at a_w (not a).
+        const { p1, p2 } = shiftablePair()
+          ? pairParams()
+          : { p1: p, p2: gear2Params() };
+        pinionGear.setParams(p1);
+        wheelGear.setParams(p2);
+        const L = pairLayout(p1, p2.z, p2.x);
         pair = { phase2: L.phase2, speedRatio: L.speedRatio };
-        layoutPair(L.a, p.b, false);
-        post({ slot: 1, gen: previewGen, kind: "preview", z: p.z }, p);
-        post({ slot: 2, gen: previewGen, kind: "preview", z: z2 }, g2);
+        layoutPair(L.aw, p1.b, false);
+        post({ slot: 1, gen: previewGen, kind: "preview", z: p1.z }, p1);
+        post({ slot: 2, gen: previewGen, kind: "preview", z: p2.z }, p2);
       }
     } else {
       const p = readParams();
@@ -805,6 +955,11 @@ document.querySelectorAll<HTMLElement>(".sec-h[data-toggle]").forEach((h) => {
 
 // Load mode toggle: swap torque ⇄ power/rpm rows.
 $("loadMode").addEventListener("change", updateVisibility);
+// Bending method toggle: ISO exposes ρ_fP*, Lewis doesn't. Re-render either way.
+$("bendMethod").addEventListener("change", () => {
+  updateVisibility();
+  schedule();
+});
 // σ_FP source toggle: show/hide σ_b·φ rows, lock/unlock σ_Flim, resync.
 $("sfpMode").addEventListener("change", () => {
   updateVisibility();
@@ -824,6 +979,15 @@ $("material").addEventListener("change", () => {
 
 // ---- changelog modal -------------------------------------------------------
 const CHANGELOG = [
+  { v: "v0.4", date: "2026-07-31", items: [
+    "齿轮副支持变位:两轮各自独立的变位系数 x₁ x₂",
+    "变位联动全链路 — 啮合角 α_wt、工作中心距 a_w、中心距变动系数 y 同步计算",
+    "角变位 (Σx≠0) 自动应用齿顶降低系数 Δy,保证顶隙恒为 c*·mₙ,预览与 STEP 一致",
+    "重合度与滑动率改用真实啮合角,不再假设标准安装",
+    "弯曲强度改用 ISO 6336 齿形系数 (30° 切线法) — 变位系数现已影响 σ_F,并计入齿根应力集中 Y_Sa;可切回 Lewis 对比",
+    "新增刀具齿根圆角系数 ρ_fP* 输入 (影响齿根圆角与缺口敏感度)",
+    "面板按齿轮属性重组:传动段 (两轮共有) + 齿轮① + 齿轮②,各段附派生尺寸读数",
+  ] },
   { v: "v0.3", date: "2026-07-30", items: [
     "新增齿根弯曲强度校核 (Lewis 简化式),支持安全系数上色",
     "载荷支持 扭矩 T / 功率+转速 两种输入",
@@ -870,10 +1034,13 @@ dlBtn.addEventListener("click", () => {
   stepTotal = mode === "pair" ? 2 : 1;
   setStatus(stepTotal > 1 ? "正在生成 STEP… (2 件)" : "正在生成 STEP…");
   if (mode === "pair") {
+    // Same params the preview used (Δy included) so the STEP matches what's on screen.
     const p = readParams();
-    const g2 = gear2Params();
-    post({ slot: 1, gen: previewGen, kind: "step", z: p.z }, p);
-    post({ slot: 2, gen: previewGen, kind: "step", z: g2.z }, g2);
+    const { p1, p2 } = p.type !== "worm" && shiftablePair()
+      ? pairParams()
+      : { p1: p, p2: gear2Params() };
+    post({ slot: 1, gen: previewGen, kind: "step", z: p1.z }, p1);
+    post({ slot: 2, gen: previewGen, kind: "step", z: p2.z }, p2);
   } else {
     const p = readParams();
     post({ slot: 1, gen: previewGen, kind: "step", z: p.z }, p);

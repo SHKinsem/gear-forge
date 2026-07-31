@@ -127,6 +127,21 @@
       }
       .hint { font-size: 11px; color: var(--dim); margin-top: 6px; padding-left: 2px;
         line-height: 1.4; border-left: 2px solid var(--rule); padding: 2px 0 2px 9px; }
+      .hint:empty { display: none; }
+      /* derived readouts inside a gear/drive section — computed, never typed. Two columns
+         so d/d_a/d_f read as a compact spec block rather than a stack of pseudo-inputs. */
+      .ro { display: grid; grid-template-columns: auto auto; gap: 1px 14px;
+        margin-top: 8px; padding: 8px 10px; border-radius: 7px;
+        background: rgba(122,178,209,.05); border: 1px solid var(--rule-soft);
+        font-family: "Space Mono", monospace; font-size: 11.5px; }
+      .ro:empty { display: none; }
+      .ro .rk { color: var(--dim); }
+      .ro .rv { color: var(--steel-blue); text-align: right; white-space: nowrap; }
+      .ro .rv.warn { color: var(--brass); }
+      .ro .rv.bad { color: var(--warn); }
+      /* a full-width divider row between the geometry block and the mesh block */
+      .ro .rsep { grid-column: 1 / -1; height: 1px; margin: 5px 0;
+        background: var(--rule-soft); }
       /* inline solver error, sits right under the solve-for control (near its cause) */
       .field-err {
         margin-top: 6px; font-size: 11px; color: var(--warn);
@@ -376,8 +391,11 @@
         <button data-type="wormwheel" id="t-wheel" hidden>蜗轮 <em>Wheel</em></button>
       </div>
 
-      <section class="sec" id="sec-gear">
-        <div class="sec-h" data-toggle="sec-gear"><span class="tt">主齿轮</span><span class="en">Gear ①</span><span class="chev">▾</span></div>
+      <!-- Panel is grouped by *ownership*, not master/slave: mesh constraints (mₙ αₙ β ha* c* b)
+           belong to the drive and are shared by both members; z and x belong to each gear.
+           This makes a non-meshing pair structurally impossible to enter. -->
+      <section class="sec" id="sec-drive">
+        <div class="sec-h" data-toggle="sec-drive"><span class="tt">传动</span><span class="en">Drive</span><span class="chev">▾</span></div>
         <div class="sec-body">
         <div class="f" id="r-solve">
           <label>自动计算 <em>solve for</em></label>
@@ -391,41 +409,56 @@
         </div>
         <div class="field-err hide" id="solve-err"></div>
         <div class="f"><label><b>mₙ</b> <em id="mn-em">法向模数</em></label><input id="mn" type="number" step="0.1" value="2" /></div>
-        <div class="f" id="r-z"><label><b id="z-label">z</b> <em id="z-em">齿数</em></label><input id="z" type="number" step="1" value="20" /></div>
-        <div class="f" id="r-variant"><label><b>齿形</b> <em>worm form</em></label>
-          <select id="variant"><option value="za">ZA 阿基米德</option><option value="zi">ZI 渐开线</option><option value="globoid">环面 Globoid</option></select></div>
-        <div class="f" id="r-z1"><label><b>z₁</b> <em>蜗杆头数</em></label><input id="z1" type="number" step="1" min="1" max="4" value="2" /></div>
-        <div class="f" id="r-q"><label><b>q</b> <em>直径系数</em></label><input id="q" type="number" step="0.5" value="10" /></div>
-        <div class="f" id="r-hand"><label><b>旋向</b> <em>hand</em></label>
-          <select id="hand"><option value="1">右旋 RH</option><option value="-1">左旋 LH</option></select></div>
-        <div class="f" id="r-d"><label><b>d</b> <em>节圆直径 mm</em></label><input id="d" type="number" step="0.1" value="40" /></div>
-        <div class="f" id="r-beta"><label><b>β</b> <em>螺旋角 °</em></label><input id="beta" type="number" step="0.5" value="15" /></div>
-        <div class="f" id="r-rim"><label><b>D_rim</b> <em>轮缘外径 mm</em></label><input id="rim" type="number" step="0.5" value="60" /></div>
-        <div class="f"><label><b>b</b> <em id="b-em">齿宽 mm</em></label><input id="b" type="number" step="0.5" value="10" /></div>
-        </div>
-      </section>
-
-      <section class="sec" id="sec-mate">
-        <div class="sec-h" data-toggle="sec-mate"><span class="tt">配对齿轮</span><span class="en">Mate ②</span><span class="chev">▾</span></div>
-        <div class="sec-body">
-        <div class="f" id="r-z2"><label><b>z₂</b> <em id="z2-em">配对齿数</em></label><input id="z2" type="number" step="1" value="40" /></div>
-        <div class="hint" id="mate-hint">mₙ · αₙ · β 与主齿轮相同 — 啮合的必要条件,故此处只设齿数。</div>
-        </div>
-      </section>
-
-      <section class="sec" id="sec-profile">
-        <div class="sec-h" data-toggle="sec-profile"><span class="tt">齿形标准</span><span class="en">Profile ③</span><span class="chev">▾</span></div>
-        <div class="sec-body">
         <div class="f"><label><b>αₙ</b> <em>压力角 °</em></label><input id="alphaN" type="number" step="0.5" value="20" /></div>
-        <div class="f" id="r-x"><label><b>x</b> <em>变位系数</em></label><input id="x" type="number" step="0.05" value="0" /></div>
+        <div class="f" id="r-beta"><label><b>β</b> <em>螺旋角 °</em></label><input id="beta" type="number" step="0.5" value="15" /></div>
         <div class="f"><label><b>ha*</b> <em>齿顶高系数</em></label><input id="haStar" type="number" step="0.05" value="1" /></div>
         <div class="f"><label><b>c*</b> <em>顶隙系数</em></label><input id="cStar" type="number" step="0.05" value="0.25" /></div>
+        <!-- cutter tip fillet: drives the root fillet radius ρ_F, hence the ISO notch
+             factor Y_Sa. Standard hob ≈0.38; printed gears often want a rounder root. -->
+        <div class="f" id="r-rhofp"><label><b>ρ_fP*</b> <em>刀具齿根圆角系数</em></label><input id="rhofp" type="number" step="0.01" min="0.05" max="0.5" value="0.38" /></div>
+        <div class="f"><label><b>b</b> <em id="b-em">齿宽 mm</em></label><input id="b" type="number" step="0.5" value="10" /></div>
+        <!-- worm form lives on the drive: it describes the thread/mesh, not one member -->
+        <div class="f" id="r-variant"><label><b>齿形</b> <em>worm form</em></label>
+          <select id="variant"><option value="za">ZA 阿基米德</option><option value="zi">ZI 渐开线</option><option value="globoid">环面 Globoid</option></select></div>
+        <div class="f" id="r-hand"><label><b>旋向</b> <em>hand</em></label>
+          <select id="hand"><option value="1">右旋 RH</option><option value="-1">左旋 LH</option></select></div>
+        <!-- mesh readouts: filled by renderDriveReadout(); pair mode only -->
+        <div class="ro" id="drive-ro"></div>
+        <div class="hint" id="drive-hint">mₙ · αₙ · β 为两轮共有 — 啮合的必要条件。各轮的齿数与变位系数在下方分别设定。</div>
+        </div>
+      </section>
+
+      <section class="sec" id="sec-gear1">
+        <div class="sec-h" data-toggle="sec-gear1"><span class="tt" id="g1-tt">齿轮 ①</span><span class="en" id="g1-en">Gear 1</span><span class="chev">▾</span></div>
+        <div class="sec-body">
+        <div class="f" id="r-z"><label><b id="z-label">z</b> <em id="z-em">齿数</em></label><input id="z" type="number" step="1" value="20" /></div>
+        <div class="f" id="r-z1"><label><b>z₁</b> <em>蜗杆头数</em></label><input id="z1" type="number" step="1" min="1" max="4" value="2" /></div>
+        <div class="f" id="r-q"><label><b>q</b> <em>直径系数</em></label><input id="q" type="number" step="0.5" value="10" /></div>
+        <div class="f" id="r-x"><label><b id="x-label">x</b> <em id="x-em">变位系数</em></label><input id="x" type="number" step="0.05" value="0" /></div>
+        <div class="f" id="r-d"><label><b>d</b> <em>节圆直径 mm</em></label><input id="d" type="number" step="0.1" value="40" /></div>
+        <div class="f" id="r-rim"><label><b>D_rim</b> <em>轮缘外径 mm</em></label><input id="rim" type="number" step="0.5" value="60" /></div>
+        <div class="ro" id="g1-ro"></div>
+        </div>
+      </section>
+
+      <section class="sec" id="sec-gear2">
+        <div class="sec-h" data-toggle="sec-gear2"><span class="tt">齿轮 ②</span><span class="en">Gear 2</span><span class="chev">▾</span></div>
+        <div class="sec-body">
+        <div class="f" id="r-z2"><label><b>z₂</b> <em id="z2-em">齿数</em></label><input id="z2" type="number" step="1" value="40" /></div>
+        <div class="f" id="r-x2"><label><b>x₂</b> <em>变位系数</em></label><input id="x2" type="number" step="0.05" value="0" /></div>
+        <div class="ro" id="g2-ro"></div>
+        <div class="hint" id="mate-hint"></div>
         </div>
       </section>
 
       <section class="sec" id="sec-load">
-        <div class="sec-h" data-toggle="sec-load"><span class="tt">载荷校核</span><span class="en">Load ④</span><span class="chev">▾</span></div>
+        <div class="sec-h" data-toggle="sec-load"><span class="tt">载荷校核</span><span class="en">Load</span><span class="chev">▾</span></div>
         <div class="sec-body">
+        <div class="f"><label>校核方法 <em>method</em></label>
+          <select id="bendMethod">
+            <option value="iso" selected>ISO 6336 齿形系数</option>
+            <option value="lewis">Lewis 简化式</option>
+          </select></div>
         <div class="f"><label>载荷输入 <em>load mode</em></label>
           <select id="loadMode"><option value="torque">扭矩 T</option><option value="power">功率 + 转速</option></select></div>
         <div class="f" id="r-torque"><label><b>T</b> <em>齿轮① 扭矩 N·m</em></label><input id="torque" type="number" step="1" value="50" /></div>
@@ -447,12 +480,12 @@
         <div class="f" id="r-flex"><label><b>σ_b</b> <em>抗弯强度 MPa</em></label><input id="flex" type="number" step="1" value="600" /></div>
         <div class="f" id="r-phi"><label><b>φ</b> <em>折算系数</em></label><input id="phi" type="number" step="0.01" value="0.37" /></div>
         <div class="f"><label><b>σ_FP</b> <em>齿根弯曲疲劳极限 σ_Flim MPa</em></label><input id="sfp" type="number" step="1" value="222" /></div>
-        <div class="hint">σ_Flim 是齿根弯曲疲劳极限(非抗拉/抗弯强度),故数值偏低属正常;换算式 σ_Flim ≈ φ·抗弯强度,φ 为经验值可改。安全裕度由 S_F 体现。校核采用 Lewis 简化式,仅供快速估算。</div>
+        <div class="hint">σ_Flim 是齿根弯曲疲劳极限(非抗拉/抗弯强度),故数值偏低属正常;换算式 σ_Flim ≈ φ·抗弯强度,φ 为经验值可改。安全裕度由 S_F 体现。<br />ISO 6336 法按 30° 切线法求真实齿根几何,变位系数 x 直接参与,并计入齿根应力集中 Y_Sa;Lewis 简化式仅按齿数查表,看不到变位,且无应力集中项,故 S_F 偏乐观。</div>
         </div>
       </section>
 
       <section class="sec" id="sec-output">
-        <div class="sec-h" data-toggle="sec-output"><span class="tt">输出</span><span class="en">Output ⑤</span><span class="chev">▾</span></div>
+        <div class="sec-h" data-toggle="sec-output"><span class="tt">输出</span><span class="en">Output</span><span class="chev">▾</span></div>
         <div class="sec-body">
         <div class="f">
           <label>精度 <em>precision</em></label>

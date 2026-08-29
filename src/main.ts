@@ -15,12 +15,12 @@ const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(devicePixelRatio);
 main.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0e1116);
+scene.background = new THREE.Color(0x0d1712);
 const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 5000);
 camera.position.set(60, 45, 80);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
-scene.add(new THREE.HemisphereLight(0xffffff, 0x202830, 1.1));
+scene.add(new THREE.HemisphereLight(0xf0ead9, 0x111f18, 1.1));
 const key = new THREE.DirectionalLight(0xffffff, 1.2);
 key.position.set(50, 80, 40);
 scene.add(key);
@@ -45,7 +45,7 @@ class Gear {
     this.mesh.geometry = g;
   }
   worldAnchor(v: THREE.Vector3) { return this.mesh.getWorldPosition(v); }
-  setSelected(on: boolean) { this.material.emissive.setHex(on ? 0x4a3407 : 0x000000); }
+  setSelected(on: boolean) { this.material.emissive.setHex(on ? 0x8a6b1f : 0x000000); }
   cardTitle(): string {
     const t = this.params ? TYPE_CN[this.params.type] : "齿轮";
     return this.badge ? `${this.badge} ${t}` : t;
@@ -92,15 +92,15 @@ pairGroup.visible = false;
 scene.add(pairGroup);
 
 // single-mode gear (recentered, added straight to the scene with the -90° tilt)
-const singleGear = new Gear(1, "", 0x9fb3c8, true);
+const singleGear = new Gear(1, "", 0x5e8fa8, true);
 singleGear.mesh.rotation.x = -Math.PI / 2;
 scene.add(singleGear.mesh);
 
 // pair-mode gears: pinion in the wormHolder, wheel in the group.
 // wormHolder tilts slot-1 90° so a worm's axis crosses the wheel axis (worm drive);
 // for spur/helical pairs the holder stays flat and slot-1 behaves as before.
-const pinionGear = new Gear(1, "①", 0x9fb3c8, false);
-const wheelGear = new Gear(2, "②", 0xc8a97a, false);
+const pinionGear = new Gear(1, "①", 0x5e8fa8, false);
+const wheelGear = new Gear(2, "②", 0xdcbb55, false);
 const wormHolder = new THREE.Group();
 wormHolder.add(pinionGear.mesh);
 pairGroup.add(wormHolder, wheelGear.mesh);

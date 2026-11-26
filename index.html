@@ -406,9 +406,18 @@
         #cam { top: 12px; right: 12px; }
       }
     </style>
+      <link rel="stylesheet" href="./style-study.css">
   </head>
   <body>
-    <aside>
+    <header class="study-head">
+      <div class="study-id"><strong>Gear Forge</strong><span>齿轮设计器</span><button id="changelog-btn" class="ver">v0.3 · 更新日志</button></div>
+      <div class="style-pick" role="group" aria-label="界面风格">
+        <span class="style-label">界面风格</span>
+        <button type="button" data-ui-style="forest" aria-pressed="true">深林烫金</button>
+        <button type="button" data-ui-style="tenny" aria-pressed="false">Tenny 工作台</button>
+      </div>
+    </header>
+    <aside aria-label="建模参数">
       <div class="panel-scroll">
       <div class="brand">
         <svg class="mark" viewBox="-20 -20 40 40" aria-hidden="true">
@@ -428,7 +437,6 @@
         <div>
           <h1>GEAR<span class="foil">FORGE</span></h1>
           <div class="sub">渐开线齿轮建模 · STEP 导出</div>
-          <button id="changelog-btn" class="ver">v0.3 · 更新日志</button>
         </div>
       </div>
 
@@ -586,8 +594,14 @@
         <div id="pc-body"></div>
       </div>
       <div id="hud"></div>
+      <div id="section-2d"><svg role="img" aria-label="按当前参数生成的二维齿形截面"></svg><span>二维截面 · 当前浏览器未启用 WebGL</span></div>
       <div id="overlay">正在加载 CAD 内核 (~11MB，首次稍慢)…</div>
     </main>
+
+    <section class="study-results" id="study-results" aria-labelledby="study-results-title" hidden>
+      <h2 id="study-results-title">齿轮规格</h2>
+      <div id="study-results-content"></div>
+    </section>
 
     <div id="changelog" class="modal hide">
       <div class="modal-box">
@@ -596,6 +610,7 @@
       </div>
     </div>
 
+    <script type="module" src="/src/style-study.ts"></script>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

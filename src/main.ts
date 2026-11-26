@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import {
   solveParams, gearMetrics, pairLayout, wormMetrics, wormWheelLayout, wormDerive,
-  derive, bendingStrength, pairShift,
+  derive, bendingStrength, pairShift, profile2D, rackProfile,
   type GearParams, type GearType, type SolveFor, type BendingMethod,
 } from "./gear-math";
 
@@ -11,7 +11,17 @@ const DEG = Math.PI / 180;
 
 // ---- three.js scene --------------------------------------------------------
 const main = document.querySelector("main")!;
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+const renderer = (() => {
+  try { return new THREE.WebGLRenderer({ antialias: true }); }
+  catch {
+    const canvas = document.createElement("canvas");
+    canvas.hidden = true;
+    return { domElement: canvas, setPixelRatio(_pixelRatio: number) {}, setSize(_w: number, _h: number) {}, render(_scene: THREE.Scene, _camera: THREE.Camera) {} };
+  }
+})();
+const webgl = renderer instanceof THREE.WebGLRenderer;
+main.classList.toggle("has-cross-section", !webgl);
+const section2d = $("section-2d");
 renderer.setPixelRatio(devicePixelRatio);
 main.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
@@ -45,7 +55,7 @@ class Gear {
     this.mesh.geometry = g;
   }
   worldAnchor(v: THREE.Vector3) { return this.mesh.getWorldPosition(v); }
-  setSelected(on: boolean) { this.material.emissive.setHex(on ? 0x8a6b1f : 0x000000); }
+  setSelected(on: boolean) { this.material.emissive.setHex(on ? (document.documentElement.dataset.gearStyle === "tenny" ? 0x373737 : 0x8a6b1f) : 0x000000); }
   cardTitle(): string {
     const t = this.params ? TYPE_CN[this.params.type] : "齿轮";
     return this.badge ? `${this.badge} ${t}` : t;
@@ -104,6 +114,16 @@ const wheelGear = new Gear(2, "②", 0xdcbb55, false);
 const wormHolder = new THREE.Group();
 wormHolder.add(pinionGear.mesh);
 pairGroup.add(wormHolder, wheelGear.mesh);
+// Presentation-only theme: recolor the existing scene without replacing geometry or camera.
+function applyPreviewStyle() {
+  const quiet = document.documentElement.dataset.gearStyle === "tenny";
+  (scene.background as THREE.Color).setHex(quiet ? 0x171717 : 0x0d1712);
+  singleGear.material.color.setHex(quiet ? 0xadb2b6 : 0x5e8fa8);
+  pinionGear.material.color.setHex(quiet ? 0xadb2b6 : 0x5e8fa8);
+  wheelGear.material.color.setHex(quiet ? 0x707477 : 0xdcbb55);
+}
+document.addEventListener("gear-style-change", applyPreviewStyle);
+applyPreviewStyle();
 let pair = { phase2: 0, speedRatio: 1 };
 let theta = 0, playing = true, speed = 1, last = performance.now();
 let reframe = false; // dolly camera to fit the pair on the next layout
@@ -172,11 +192,12 @@ function maybeAutoFitSingle() {
 
 function resize() {
   const w = main.clientWidth, h = main.clientHeight;
+  if (!w || !h) return;
   renderer.setSize(w, h);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
-addEventListener("resize", resize);
+new ResizeObserver(resize).observe(main);
 resize();
 function loop() {
   requestAnimationFrame(loop);
@@ -194,7 +215,7 @@ function loop() {
   }
   controls.update();
   updateCard();
-  renderer.render(scene, camera);
+  if (webgl) renderer.render(scene, camera);
 }
 requestAnimationFrame(loop);
 
@@ -258,7 +279,7 @@ worker.onmessage = (e: MessageEvent) => {
     if (reframe) { fitView(ISO); reframe = false; } // pair/mode-switch: frame once geometry exists
     else maybeAutoFitSingle(); // single-mode scale jump recovery
     setStatus("");
-    showPickHintOnce(); // first geometry on screen → nudge that gears are clickable
+    if (webgl) showPickHintOnce(); // first geometry on screen → nudge that gears are clickable
   } else {
     let name: string;
     if (isWorm(curType)) {
@@ -851,6 +872,43 @@ $("cam-iso").addEventListener("click", () => fitView(ISO));
 $("cam-top").addEventListener("click", () => fitView(TOP));
 $("cam-front").addEventListener("click", () => fitView(FRONT));
 
+// The same transverse contour used by the CAD worker, when WebGL is unavailable.
+function showSection2D(one: GearParams, two?: GearParams, centerDistance = 0, phase = 0) {
+  if (webgl) return;
+  const svg = section2d.querySelector("svg")!;
+  svg.replaceChildren();
+  if (isWorm(one.type)) return;
+  const points2d = (p: GearParams) => p.type === "rack"
+    ? { points: rackProfile(p, Math.min(p.z, 100)), rimRadius: undefined }
+    : profile2D(p, 12);
+  let x0=Infinity, y0=Infinity, x1=-Infinity, y1=-Infinity;
+  function add(p: GearParams, dx: number, angle: number, mate: boolean) {
+    const {points, rimRadius} = points2d(p);
+    if (!points.length) return;
+    const c=Math.cos(angle), sn=Math.sin(angle);
+    const xy=points.map(([x,y])=>[dx+x*c-y*sn, -(x*sn+y*c)]);
+    const grow=(x:number,y:number)=>{x0=Math.min(x0,x); x1=Math.max(x1,x); y0=Math.min(y0,y); y1=Math.max(y1,y);};
+    for(const [x,y] of xy) grow(x,y);
+    let d="M"+xy.map(([x,y])=>x.toFixed(4)+" "+y.toFixed(4)).join(" L")+" Z";
+    if(rimRadius) {
+      const r=rimRadius;
+      grow(dx-r,-r); grow(dx+r,r);
+      d+=` M${dx-r} 0 a${r} ${r} 0 1 0 ${2*r} 0 a${r} ${r} 0 1 0 ${-2*r} 0 Z`;
+    }
+    const path=document.createElementNS("http://www.w3.org/2000/svg","path");
+    path.setAttribute("d",d);
+    path.setAttribute("fill-rule","evenodd");
+    path.setAttribute("vector-effect","non-scaling-stroke");
+    if(mate) path.classList.add("mate");
+    svg.append(path);
+  }
+  add(one,0,0,false);
+  if(two) add(two,centerDistance,phase,true);
+  if(Number.isFinite(x0) && x1>x0 && y1>y0) {
+    const pad=Math.max(x1-x0,y1-y0)*.15;
+    svg.setAttribute("viewBox",`${x0-pad} ${y0-pad} ${x1-x0+2*pad} ${y1-y0+2*pad}`);
+  }
+}
 let timer: number | undefined;
 // In derive mode σ_FP (σ_Flim) is computed from flexural strength × φ; keep #sfp synced.
 function applySfp() {
@@ -889,12 +947,14 @@ function schedule() {
         const L = pairLayout(p1, p2.z, p2.x);
         pair = { phase2: L.phase2, speedRatio: L.speedRatio };
         layoutPair(L.aw, p1.b, false);
+        showSection2D(p1,p2,L.aw,L.phase2);
         post({ slot: 1, gen: previewGen, kind: "preview", z: p1.z }, p1);
         post({ slot: 2, gen: previewGen, kind: "preview", z: p2.z }, p2);
       }
     } else {
       const p = readParams();
       singleGear.setParams(p);
+      showSection2D(p);
       post({ slot: 1, gen: previewGen, kind: "preview", z: p.z }, p);
     }
     refreshCard(); // reflect edited params in an open pick card
